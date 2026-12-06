@@ -8,6 +8,7 @@ from opendbc.car.carlog import carlog
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.lateral import apply_std_steer_angle_limits
 
+from opendbc.car.fisker.auto_speed import AutoSpeedHold
 from opendbc.car.fisker.fiskercan import FiskerCAN
 from opendbc.car.fisker.secoc import stamp_secoc, sync_mac
 from opendbc.car.fisker.stop_assist import StopAssist
@@ -246,6 +247,7 @@ class CarController(CarControllerBase):
     self.last_spoofed_icc_alive = -1
     # Cars without ACC coded (VCU basic cruise) never show the ADAS taking the copy.
     self.icc_spoof_watchdog = IccSpoofWatchdog(enabled=not (CP_SP.flags & FiskerFlagsSP.VCU_BASIC_CRUISE.value))
+    self.auto_speed_hold = AutoSpeedHold()
     # EPS_0x1C2 spoof: same cadence rule (one spoof per real OEM tick, ~50 Hz).
     self.last_spoofed_eps_1c2_alive = -1
 
@@ -893,13 +895,15 @@ class CarController(CarControllerBase):
     #
     # IccSpoofWatchdog pauses the copy if the ADAS doesn't take it (see values.SPOOF_ADOPT_TIMEOUT_FRAMES).
     spoof_allowed = self.icc_spoof_watchdog.allowed(self.frame, CS.adas_acc_func_typ)
+    auto_speed_held = self.auto_speed_hold.update(CS.out.cruiseState.speed, CS.out.vEgo, CS.tsr_speed_limit)
     if spoof_allowed and CS.icc_52a_seen and CS.icc_52a_alive != self.last_spoofed_icc_alive:
       # Honor the sunnypilot UI toggles:
       #   FiskerACCAutoSpeed → ACC_AUTO_SPEED_OFF flag → clears byte-4 bit 35
       #   FiskerACCTerrain   → ACC_TERRAIN_ON flag    → sets byte-6 bit 0
       # Flags are stored in whichever polarity makes "no flag" = baseline behavior.
+      # Auto set speed is also off at highway speed (AutoSpeedHold, auto_speed.py).
       # ICC_0x52A_OVERRIDES (edited live from the web HUD) goes on top and wins.
-      acc_auto_speed = not bool(self.CP_SP.flags & FiskerFlagsSP.ACC_AUTO_SPEED_OFF.value)
+      acc_auto_speed = not bool(self.CP_SP.flags & FiskerFlagsSP.ACC_AUTO_SPEED_OFF.value) and not auto_speed_held
       terrain_setting = bool(self.CP_SP.flags & FiskerFlagsSP.ACC_TERRAIN_ON.value)
       spoof = self.fcan.create_icc_spoof_0x52a(CS.icc_52a_values, acc_auto_speed=acc_auto_speed, terrain_setting=terrain_setting)
       can_sends.append(spoof)

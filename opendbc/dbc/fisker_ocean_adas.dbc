@@ -273,6 +273,17 @@ BO_ 593 ICC_0x251: 8 GW
  SG_ ICC_StubPartOfCalcRout : 47|2@0+ (1,0) [0|3] ""  ADAS
  SG_ ICC_StubTurnAngl : 55|8@0+ (1.417,0) [0|358.583] "degrees"  ADAS
 
+BO_ 785 ADAS_0x311: 8 ADAS
+ SG_ ADAS_311_CheckSum : 7|8@0+ (1,0) [0|255] ""  GW
+ SG_ ADAS_311_AliveCounter : 11|4@0+ (1,0) [0|14] ""  GW
+ SG_ ADAS_HiPrioDegradationSts : 21|6@0+ (1,0) [0|63] ""  GW
+ SG_ ADAS_ISA_PerSpdLim_req : 22|1@0+ (1,0) [0|1] ""  GW
+ SG_ ADAS_LoPrioDegradationSts : 29|6@0+ (1,0) [0|63] ""  GW
+ SG_ ADAS_SpeedLimitUnit : 30|1@0+ (1,0) [0|1] ""  GW
+ SG_ ADAS_ISA_SpdLmt : 39|8@0+ (1,0) [0|255] "kph"  GW
+ SG_ ADAS_TSRSpeedLimitAddOn : 47|8@0+ (1,0) [0|255] ""  GW
+ SG_ ADAS_TSRSpeedLimit : 55|8@0+ (1,0) [0|255] ""  GW
+
 BO_ 787 ADAS_0x313: 8 ADAS
  SG_ ADAS_313_CheckSum : 7|8@0+ (1,0) [0|255] ""  FCM,GW
  SG_ ADAS_313_AliveCounter : 11|4@0+ (1,0) [0|14] ""  FCM,GW
@@ -775,6 +786,7 @@ CM_ SG_ 532 VCU_214_SSecOC_MAC_Byte1 "Short SecOC MAC signal byte 1 on CAN";
 CM_ SG_ 532 VCU_214_SSecOC_MAC_Byte2 "Short SecOC MAC signal byte 2 on CAN";
 Resolution should be 360/254 degrees";
 CM_ BO_ 787 "Messages for ICC (IBUS 2) and Event Data Recorder (Chassis Bus)";
+CM_ SG_ 785 ADAS_TSRSpeedLimit "TSR speed limit (the sign the camera holds, in ADAS_SpeedLimitUnit)";
 CM_ SG_ 787 ADAS_313_CheckSum "ADAS_313_Message checksum  ( E2E data ID: 0x4B)";
 CM_ SG_ 787 ADAS_313_AliveCounter "ADAS_313_Message counter";
 CM_ SG_ 787 ADAS_FACM_Sts "FACM status";
@@ -3293,6 +3305,7 @@ VAL_ 532 VCU_SpclTerrainModEnaSig 0 "Not_enabled" 1 "Enable" ;
 VAL_ 787 ADAS_FACM_Sts 0 "UaCMX" 1 "DsblCMX" 2 "StdbyCMX" 3 "StdbyDgrdCMX" 4 "ActvCMX" 5 "ActvDgrdCMX" 6 "ErrCMX" 7 "ActvDgrd1CMX" 8 "ActvDgrd2CMX" 9 "DsblDgrdCMX" 10 "Reserved" 11 "Reserved" 12 "Reserved" 13 "Reserved" 14 "Reserved" 15 "Reserved" ;
 VAL_ 787 ADAS_BACM_Sts 0 "UaCMX" 1 "DsblCMX" 2 "StdbyCMX" 3 "StdbyDgrdCMX" 4 "ActvCMX" 5 "ActvDgrdCMX" 6 "ErrCMX" 7 "ActvDgrd1CMX" 8 "ActvDgrd2CMX" 9 "DsblDgrdCMX" 10 "Reserved" 11 "Reserved" 12 "Reserved" 13 "Reserved" 14 "Reserved" 15 "Reserved" ;
 VAL_ 787 AEB_ReAEB_Sts 0 "UaCMX" 1 "DsblCMX" 2 "StdbyCMX" 3 "StdbyDgrdCMX" 4 "ActvCMX" 5 "ActvDgrdCMX" 6 "ErrCMX" 7 "ActvDgrd1CMX" 8 "ActvDgrd2CMX" 9 "DsblDgrdCMX" 10 "Reserved" 11 "Reserved" 12 "Reserved" 13 "Reserved" 14 "Reserved" 15 "Reserved" ;
+VAL_ 785 ADAS_SpeedLimitUnit 0 "KPH" 1 "MPH" ;
 VAL_ 787 ADAS_Sts_ACC_ICC 0 "ACC_Off" 1 "Initialization" 2 "Standby" 3 "Active" 4 "Override" 5 "Standstill_active" 6 "Standstill_wait" 7 "Deactivation_brake" 8 "Deactivation_other" 9 "Failure_reversible" 10 "Failure_irreversible" 11 "Standstill_GoNotification" 12 "Reserved" 13 "Reserved" 14 "Reserved" 15 "Reserved" ;
 VAL_ 787 ADAS_TJA_AutoSteerSts 0 "Off_Unavailable" 1 "Off_Available" 2 "On_Standby" 3 "Active_lane_following" 4 "Active_object_following" 5 "Driver_override" 6 "Fault" 7 "Reserved" ;
 VAL_ 787 ADAS_ISASts 0 "Off" 1 "Available" 2 "Active" 3 "Error" ;

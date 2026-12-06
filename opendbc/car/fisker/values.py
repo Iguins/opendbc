@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from enum import IntFlag
 
 from opendbc.car import Bus, CarSpecs, DbcDict, PlatformConfig, Platforms
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.lateral import AngleSteeringLimits
 from opendbc.car.structs import CarParams
 from opendbc.car.docs_definitions import CarDocs, CarHarness, CarParts
@@ -187,6 +188,14 @@ assert not (ICC_0x52A_OVERRIDES.keys() & ICC_0x52A_PASSTHROUGH), "ICC_0x52A pass
 TAKEOVER_HOLD_FRAMES = 3000            # 30 s at 100 Hz
 SPOOF_ADOPT_TIMEOUT_FRAMES = 120       # 1.2 s
 SPOOF_RETRY_FRAMES = 3000              # 30 s
+
+# Auto set speed (ICCACCAutoSpdSts in our 0x52A copy) has the Hydra set ACC to each speed-limit sign its camera
+# reads. At highway speed that took the set speed down to 50 on misread signs (2026-12-05 route a5: six times at
+# 102-124 km/h, the camera at "high confidence") and to every 100 sign while cruising above it. AutoSpeedHold
+# (auto_speed.py) holds it off while the set speed or the car is at or above AUTO_SPEED_MAX, and hands it back
+# once both are below AUTO_SPEED_MAX and the car below AUTO_SPEED_RESUME.
+AUTO_SPEED_MAX = 100 * CV.KPH_TO_MS
+AUTO_SPEED_RESUME = 95 * CV.KPH_TO_MS
 
 
 # ICC_0x35B: surround-view (SVS) requests + BSD/DOW/DCAA/APA/park-assist/AHBA settings. No E2E

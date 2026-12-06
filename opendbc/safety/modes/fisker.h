@@ -522,14 +522,6 @@ static bool fisker_hold_south(CANPacket_t *to_send) {
   return modified;
 }
 
-static void fisker_fixup_mfs(CANPacket_t *to_send) {
-  bool modified = fisker_east_to_cancel(to_send);
-  modified = fisker_hold_south(to_send) || modified;
-  if (modified) {
-    to_send->data[0] = fisker_crc8_j1850(FISKER_0x514_DATA_ID, &to_send->data[1], 7);
-  }
-}
-
 // ---- ADASIS META fix-up (0x362, ICC bus 0 -> ADAS) ---------------------------------------
 // The ADAS takes the unit of the speed-limit signs its camera reads from the head unit's map
 // metadata, ICC_MetaSpdUnits. On UK cars the ICC sends that message blank (unit km/h, country
@@ -576,6 +568,102 @@ static void fisker_fixup_adasis_meta(CANPacket_t *to_send) {
   if (fisker_meta_country != 0U) {               // ICC_MetaCountryCode 1|10: byte 0 bits 1-0, byte 1
     to_send->data[0] = (uint8_t)((to_send->data[0] & 0xFCU) | ((fisker_meta_country >> 8) & 0x03U));
     to_send->data[1] = (uint8_t)(fisker_meta_country & 0xFFU);
+  }
+}
+
+// ---- Right roller press = set ACC to the current speed (0x514, bus 0 -> ADAS) -----------------
+// The Hydra reads a press of the right roller (MFS_RiRollPress) as "confirm the suggested speed",
+// which does nothing with auto set speed. The roller itself steps the set speed: 1 unit = 1, 2 units
+// = to the next multiple of 5, counted when the value changes; the set speed (ADAS_0x31C) shows a
+// step ~150 ms later (2026-12-05 route a5). A press that starts with ACC Active or Override, and both
+// the set speed and the dash speed (ICC_0x531) between 30 and 140 km/h (20 and 87 mph), reaches the
+// ADAS as roller steps from the set speed to that dash speed instead: one step, then frames without,
+// until the set speed has moved or FISKER_SET_STEP_WAIT frames went by; 2 units while 5 or more to
+// go, else 1. The driver's own roller or buttons, ACC leaving Active/Override, reaching the speed,
+// FISKER_SET_MAX_STEPS steps or FISKER_SET_MAX_FRAMES frames end it. The press never reaches the ADAS.
+#define FISKER_SET_STEP_WAIT   8U     // 0x514 frames (20 Hz)
+#define FISKER_SET_MAX_STEPS   30U
+#define FISKER_SET_MAX_FRAMES  100U   // 5 s
+static uint8_t fisker_set_speed = 0U;         // ADAS_AccTrgSpdDisp 23|8, dash unit (255 = none)
+static uint8_t fisker_dash_speed = 0U;        // ICC_DispVehSpd 47|8, dash unit
+static bool fisker_press_prev = false;
+static bool fisker_press_ours = false;        // the current press is hidden from the ADAS until released
+static uint8_t fisker_set_target = 0U;        // 0 = not stepping
+static uint8_t fisker_set_frames = 0U;
+static uint8_t fisker_set_steps = 0U;
+static uint8_t fisker_set_wait = 0U;          // frames since the last step
+static uint8_t fisker_set_from = 0U;          // the set speed when the last step went out
+static bool fisker_set_stepped = false;       // the previous frame carried a step
+
+static bool fisker_set_speed_ok(uint8_t speed) {
+  bool mph = fisker_dash_unit == 1U;
+  uint8_t lo = mph ? 20U : 30U;
+  uint8_t hi = mph ? 87U : 140U;
+  return (speed >= lo) && (speed <= hi);
+}
+
+static bool fisker_press_to_set_current(CANPacket_t *to_send) {
+  uint8_t up = to_send->data[5] & 0x07U;              // MFS_RiRollUp 42|3
+  uint8_t dn = (to_send->data[5] >> 3) & 0x07U;       // MFS_RiRollDwn 45|3
+  uint8_t press = (to_send->data[5] >> 6) & 0x03U;    // MFS_RiRollPress 47|2: 1=Pressed
+  bool buttons = (((to_send->data[3] >> 5) & 0x03U) != 0U) || ((to_send->data[4] & 0x3FU) != 0U);  // North, South/West/East
+  bool acc_on = fisker_cc_engaged(fisker_adas_cc_state, false);
+  bool modified = false;
+
+  if ((press == 1U) && !fisker_press_prev && acc_on && (up == 0U) && (dn == 0U) &&
+      fisker_set_speed_ok(fisker_set_speed) && fisker_set_speed_ok(fisker_dash_speed)) {
+    fisker_press_ours = true;
+    fisker_set_target = fisker_dash_speed;
+    fisker_set_frames = 0U;
+    fisker_set_steps = 0U;
+    fisker_set_wait = FISKER_SET_STEP_WAIT;
+    fisker_set_from = 0U;
+    fisker_set_stepped = false;
+  }
+  fisker_press_prev = press != 0U;
+  if (press == 0U) {
+    fisker_press_ours = false;
+  } else if (fisker_press_ours) {
+    to_send->data[5] &= 0x3FU;
+    modified = true;
+  } else {
+  }
+
+  if (fisker_set_target != 0U) {
+    bool driver = (up != 0U) || (dn != 0U) || buttons;
+    fisker_set_frames++;
+    if (driver || !acc_on || !fisker_set_speed_ok(fisker_set_speed) || (fisker_set_speed == fisker_set_target) ||
+        (fisker_set_steps >= FISKER_SET_MAX_STEPS) || (fisker_set_frames > FISKER_SET_MAX_FRAMES)) {
+      fisker_set_target = 0U;
+      fisker_set_stepped = false;
+    } else if (!fisker_set_stepped && ((fisker_set_speed != fisker_set_from) || (fisker_set_wait >= FISKER_SET_STEP_WAIT))) {
+      int diff = (int)fisker_set_target - (int)fisker_set_speed;
+      uint8_t units = ((diff >= 5) || (diff <= -5)) ? 2U : 1U;
+      if (diff > 0) {
+        to_send->data[5] = (uint8_t)((to_send->data[5] & 0xF8U) | units);
+      } else {
+        to_send->data[5] = (uint8_t)((to_send->data[5] & 0xC7U) | (uint8_t)(units << 3));
+      }
+      fisker_set_steps++;
+      fisker_set_from = fisker_set_speed;
+      fisker_set_wait = 0U;
+      fisker_set_stepped = true;
+      modified = true;
+    } else {
+      fisker_set_stepped = false;
+      fisker_set_wait++;   // a step at FISKER_SET_STEP_WAIT resets it
+    }
+  }
+  return modified;
+}
+
+static void fisker_fixup_mfs(CANPacket_t *to_send) {
+  // the roller first: it reads the driver's own buttons, before East/South are rewritten
+  bool modified = fisker_press_to_set_current(to_send);
+  modified = fisker_east_to_cancel(to_send) || modified;
+  modified = fisker_hold_south(to_send) || modified;
+  if (modified) {
+    to_send->data[0] = fisker_crc8_j1850(FISKER_0x514_DATA_ID, &to_send->data[1], 7);
   }
 }
 
@@ -805,9 +893,15 @@ static bool fisker_fwd_modify(CANPacket_t *to_send) {
   if ((to_send->addr == 0x31AU) && (to_send->bus == 2U)) {
     fisker_filter_lka_telltale(to_send);
   }
-  // ICC_0x531 (bus 0 -> ADAS): the dash unit, for the 0x362 fix-up. ICC_DispVehSpdUnit 48|1.
+  // ICC_0x531 (bus 0 -> ADAS): the dash unit, for the 0x362 fix-up, and the dash speed (ICC_DispVehSpd 47|8)
+  // for the roller press. ICC_DispVehSpdUnit 48|1.
   if ((to_send->addr == 0x531U) && (to_send->bus == 0U)) {
     fisker_dash_unit = to_send->data[6] & 0x01U;
+    fisker_dash_speed = to_send->data[5];
+  }
+  // ADAS_0x31C (bus 2 -> cluster): the ACC set speed, for the roller press. ADAS_AccTrgSpdDisp 23|8.
+  if ((to_send->addr == 0x31CU) && (to_send->bus == 2U)) {
+    fisker_set_speed = to_send->data[2];
   }
   if ((to_send->addr == 0x362U) && (to_send->bus == 0U)) {
     fisker_fixup_adasis_meta(to_send);
@@ -917,6 +1011,16 @@ static safety_config fisker_init(uint16_t param) {
   fisker_south_held = 0U;
   fisker_south_long = false;
   fisker_south_replay = 0U;
+  fisker_set_speed = 0U;
+  fisker_dash_speed = 0U;
+  fisker_press_prev = false;
+  fisker_press_ours = false;
+  fisker_set_target = 0U;
+  fisker_set_frames = 0U;
+  fisker_set_steps = 0U;
+  fisker_set_wait = 0U;
+  fisker_set_from = 0U;
+  fisker_set_stepped = false;
   // No candidates carry over from a previous safety mode init.
   fisker_cand_last_rx = 0U;
   fisker_accel_cand_last_rx = 0U;

@@ -297,6 +297,7 @@ class CarState(CarStateBase):
     self._acc_startup_frames = 0      # updates in a forward gear with ACC failing before it was ever ready
     self.updates = 0                  # carState updates since start (100 Hz), for the takeover hold
     self.adas_acc_func_typ = 0        # ADAS_ACCFuncTyp: the function type of our 0x52A copy once the ADAS has taken it
+    self.tsr_speed_limit = 0.0        # the camera's speed-limit sign (ADAS_TSRSpeedLimit), m/s, 0 when none
 
     # Button state edge detection
     self._prev_button_state = {sig: 0 for sig in BUTTON_SIGNAL_TO_TYPE}
@@ -546,6 +547,12 @@ class CarState(CarStateBase):
     cc_disp = adas31c["ADAS_AccTrgSpdDisp"]
     cc_speed = 0.0 if cc_disp >= 255 else cc_disp * icc_to_ms
 
+    # The speed-limit sign the Hydra's camera holds (auto set speed follows it), for AutoSpeedHold
+    adas311 = cp_cam.vl["ADAS_0x311"]
+    sign = adas311["ADAS_TSRSpeedLimit"]
+    sign_to_ms = CV.MPH_TO_MS if adas311["ADAS_SpeedLimitUnit"] == 1 else CV.KPH_TO_MS
+    self.tsr_speed_limit = 0.0 if sign == 0 or sign >= 254 else sign * sign_to_ms
+
     # Cars without ACC coded never bring ADAS ACC out of Off; they only have the VCU's
     # basic hold-speed cruise (VCU_0x358 on bus 0, same Off/Init/Standby/Active/Override
     # enum, no standstill). With FiskerBasicCruise it counts too, and panda's
@@ -772,6 +779,7 @@ class CarState(CarStateBase):
       ("ADAS_0x314", 50),   # BSDSts + LKA/ELKA state enums
       ("ADAS_0x315", 20),   # BSD_CID_{Le,Ri}DispReq — blind-spot alert
       ("ADAS_0x31C", 20),   # ACC HUD — ADAS_AccTrgSpdDisp + ADAS_DispSpdUnit_ACC (set speed)
+      ("ADAS_0x311", float('nan')),  # the camera's speed-limit sign, for AutoSpeedHold (no liveness requirement)
       # OEM ADAS's lateral commands on bus 2 — we snapshot the AliveCounters and SecOC
       # wire freshness byte so carcontroller can align its transmitted counters to what
       # the EPS was tracking BEFORE the panda takeover blocked OEM's stream. Rejection on
