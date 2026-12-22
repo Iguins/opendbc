@@ -32,8 +32,19 @@
 // 500 ms = 2.5 missed 200 ms cycles.
 #define FISKER_ICC_RELAY_TIMEOUT_US 500000U
 
+// The relay, candidate and hide windows: an event opens one, and it shuts timeout_us after the last one. Shut, it
+// stays shut until the next event: going by timestamps alone, the 32-bit microsecond timer, which wraps every
+// 71.6 min, would reopen it for timeout_us at every wrap (blocking the OEM's 0x1C0/0x1D0 or 0x52A, or reviving stale
+// candidates). fisker_close_windows runs this for every window at the top of each hook, at that hook's safety_ts, so
+// both safety copies shut it together, within milliseconds of it running out while there's traffic on the buses.
+static void fisker_window_close(bool *open, uint32_t last, uint32_t timeout_us) {
+  if (*open && (safety_get_ts_elapsed(safety_ts, last) >= timeout_us)) {
+    *open = false;
+  }
+}
+
 static bool fisker_icc_relay_active(void) {
-  return safety_get_ts_elapsed(safety_ts, safety.fisker.icc_settings_tx_last) < FISKER_ICC_RELAY_TIMEOUT_US;
+  return safety.fisker.icc_settings_active;
 }
 
 // ICC_0x35B (SVS view requests + BSD/DOW/APA/park-assist settings, ~5 Hz): openpilot re-sends
@@ -45,7 +56,7 @@ static bool fisker_icc_0x35b_relay_active(void) {
   // Only block the OEM's 0x35B once openpilot has actually started sending its own copies
   // (seen flag), and only within the timeout since the last one. Without the seen gate a
   // zero-seeded timestamp would read as "recent" right after init and wrongly block.
-  return safety.fisker.icc_0x35b_tx_seen && (safety_get_ts_elapsed(safety_ts, safety.fisker.icc_0x35b_tx_last) < FISKER_ICC_RELAY_TIMEOUT_US);
+  return safety.fisker.icc_0x35b_tx_seen;
 }
 
 // (EPS_0x1C2 spoof panda plumbing was removed again after on-vehicle testing showed
@@ -69,7 +80,7 @@ static bool fisker_icc_0x35b_relay_active(void) {
 #define FISKER_LAT_RELAY_TIMEOUT_US 60000U
 
 static bool fisker_lat_relay_active(void) {
-  return safety_get_ts_elapsed(safety_ts, safety.fisker.lat_tx_last) < FISKER_LAT_RELAY_TIMEOUT_US;
+  return safety.fisker.lat_tx_active;
 }
 
 // ---- 0x1D0 candidate substitution (race-free SecOC handover) --------------------
@@ -125,10 +136,16 @@ static bool fisker_cand_fresh(const FiskerCandidate *c) {
 }
 
 // The slot for a new candidate: the one already holding the same byte 4 + alive, else an
-// empty or stale one, else the oldest.
+// empty or stale one, else the oldest. Stale slots of this wire counter are emptied first, so a
+// candidate never outlives the timer's wrap (every counter comes round each 0.64 s while armed).
 static FiskerCandidate *fisker_cand_slot(FiskerCandidate pool[64][FISKER_CAND_SLOTS], uint8_t byte4, uint8_t alive) {
   FiskerCandidate *slots = pool[(byte4 >> 2) & 0x3FU];
   FiskerCandidate *pick = NULL;
+  for (uint32_t i = 0U; i < FISKER_CAND_SLOTS; i++) {
+    if (!fisker_cand_fresh(&slots[i])) {
+      slots[i].used = false;
+    }
+  }
   for (uint32_t i = 0U; i < FISKER_CAND_SLOTS; i++) {
     if (slots[i].used && (slots[i].byte4 == byte4) && (slots[i].alive == alive)) {
       pick = &slots[i];
@@ -184,8 +201,26 @@ static const FiskerCandidate *fisker_cand_find(FiskerCandidate pool[64][FISKER_C
   return c;
 }
 
+// Empty a pool, so no candidate survives into the next time openpilot arms it.
+static void fisker_cand_clear(FiskerCandidate pool[64][FISKER_CAND_SLOTS]) {
+  for (uint32_t w = 0U; w < 64U; w++) {
+    for (uint32_t i = 0U; i < FISKER_CAND_SLOTS; i++) {
+      pool[w][i].used = false;
+    }
+  }
+}
+
+// Substitution stays armed while openpilot keeps sending candidates; the pool is emptied when it disarms.
+static void fisker_pool_disarm(FiskerCandidate pool[64][FISKER_CAND_SLOTS], bool *armed, uint32_t last_rx) {
+  bool was_armed = *armed;
+  fisker_window_close(armed, last_rx, FISKER_CAND_ARM_US);
+  if (was_armed && !*armed) {
+    fisker_cand_clear(pool);
+  }
+}
+
 static bool fisker_cand_armed(void) {
-  return safety_get_ts_elapsed(safety_ts, safety.fisker.cand_last_rx) < FISKER_CAND_ARM_US;
+  return safety.fisker.cand_armed;
 }
 
 // Steering: raw CAN at 0.0625 deg/LSB, offset -780 deg. Raw 12480 == 0 deg.
@@ -253,13 +288,13 @@ static void fisker_stop_assist_modify(CANPacket_t *to_send) {
   uint32_t now = safety_ts;
   int oem_accel = fisker_get_accel(to_send->data);
   int emitted = oem_accel;
-  bool armed = safety_get_ts_elapsed(now, safety.fisker.accel_cand_last_rx) < FISKER_CAND_ARM_US;
-  if (armed && safety.controls_allowed && (safety.fisker.adas_cc_state == FISKER_ACC_STATE_ACTIVE) && fisker_accel_valid(to_send->data)) {
+  if (safety.fisker.accel_cand_armed && safety.controls_allowed && (safety.fisker.adas_cc_state == FISKER_ACC_STATE_ACTIVE) && fisker_accel_valid(to_send->data)) {
     const FiskerCandidate *c = fisker_cand_find(fisker_accel_cand_pool, to_send);
     if ((c != NULL) && c->ok) {
       int accel = fisker_get_accel(c->data);
       int ref = safety.fisker.accel_last_fwd;
-      if (safety.fisker.accel_sub_seen && (safety_get_ts_elapsed(now, safety.fisker.accel_last_sub_ts) < FISKER_STOP_RESUME_US)) {
+      // a substitution within FISKER_STOP_RESUME_US (the window shuts after it)
+      if (safety.fisker.accel_sub_seen) {
         ref = safety_min_int(ref, safety.fisker.accel_last_sub);
       }
       if ((accel < oem_accel) && (accel >= (ref - FISKER_STOP_ACCEL_STEP))) {
@@ -301,9 +336,14 @@ static void fisker_update_acc_fault_filter(void) {
   // after shifting back to D isn't counted as a persistent failure.
   if ((failing && !safety.fisker.acc_failing) || !safety.fisker.gear_forward) {
     safety.fisker.acc_fail_start = now;
+    safety.fisker.acc_fail_long = false;
   }
   safety.fisker.acc_failing = failing;
-  bool transient = failing && (safety_get_ts_elapsed(now, safety.fisker.acc_fail_start) < FISKER_ACC_FAIL_TRANSIENT_US);
+  // latched, so the timer's wrap can't make a long failure look transient again
+  if (failing && (safety_get_ts_elapsed(now, safety.fisker.acc_fail_start) >= FISKER_ACC_FAIL_TRANSIENT_US)) {
+    safety.fisker.acc_fail_long = true;
+  }
+  bool transient = failing && !safety.fisker.acc_fail_long;
   if (!safety.fisker.gear_forward || transient) {
     safety.fisker.acc_fault_hideable = true;
     safety.fisker.acc_fault_hide_last = now;
@@ -316,6 +356,7 @@ static void fisker_update_acc_fault_filter(void) {
 }
 
 static bool fisker_acc_fault_hide_active(uint32_t window_us) {
+  // window_us is at most FISKER_ACC_TEXT_HIDE_US, after which fisker_close_windows shuts the episode
   return safety.fisker.acc_fault_hideable && (safety_get_ts_elapsed(safety_ts, safety.fisker.acc_fault_hide_last) < window_us);
 }
 
@@ -355,9 +396,14 @@ static void fisker_update_bsd_filter(const CANPacket_t *msg) {
   bool failing = (bsd == 4U) || (dow == 4U) || (lca == 7U);
   if (failing && !safety.fisker.bsd_failing) {
     safety.fisker.bsd_fail_start = now;
+    safety.fisker.bsd_fail_long = false;
   }
   safety.fisker.bsd_failing = failing;
-  if (failing && (safety_get_ts_elapsed(now, safety.fisker.bsd_fail_start) < FISKER_BSD_FAIL_TRANSIENT_US)) {
+  // latched, so the timer's wrap can't make a long dropout look transient again
+  if (failing && (safety_get_ts_elapsed(now, safety.fisker.bsd_fail_start) >= FISKER_BSD_FAIL_TRANSIENT_US)) {
+    safety.fisker.bsd_fail_long = true;
+  }
+  if (failing && !safety.fisker.bsd_fail_long) {
     safety.fisker.bsd_hideable = true;
     safety.fisker.bsd_hide_last = now;
   } else if (failing) {
@@ -369,6 +415,7 @@ static void fisker_update_bsd_filter(const CANPacket_t *msg) {
 }
 
 static bool fisker_bsd_hide_active(uint32_t window_us) {
+  // window_us is at most FISKER_BSD_TEXT_HIDE_US, after which fisker_close_windows shuts the dropout
   return safety.fisker.bsd_hideable && (safety_get_ts_elapsed(safety_ts, safety.fisker.bsd_hide_last) < window_us);
 }
 
@@ -625,7 +672,20 @@ static void fisker_fixup_mfs(CANPacket_t *to_send) {
   }
 }
 
+// Shut every window that has run out (see fisker_window_close). Called at the top of each hook.
+static void fisker_close_windows(void) {
+  fisker_window_close(&safety.fisker.icc_settings_active, safety.fisker.icc_settings_tx_last, FISKER_ICC_RELAY_TIMEOUT_US);
+  fisker_window_close(&safety.fisker.icc_0x35b_tx_seen, safety.fisker.icc_0x35b_tx_last, FISKER_ICC_RELAY_TIMEOUT_US);
+  fisker_window_close(&safety.fisker.lat_tx_active, safety.fisker.lat_tx_last, FISKER_LAT_RELAY_TIMEOUT_US);
+  fisker_pool_disarm(fisker_cand_pool, &safety.fisker.cand_armed, safety.fisker.cand_last_rx);
+  fisker_pool_disarm(fisker_accel_cand_pool, &safety.fisker.accel_cand_armed, safety.fisker.accel_cand_last_rx);
+  fisker_window_close(&safety.fisker.accel_sub_seen, safety.fisker.accel_last_sub_ts, FISKER_STOP_RESUME_US);
+  fisker_window_close(&safety.fisker.acc_fault_hideable, safety.fisker.acc_fault_hide_last, FISKER_ACC_TEXT_HIDE_US);
+  fisker_window_close(&safety.fisker.bsd_hideable, safety.fisker.bsd_hide_last, FISKER_BSD_TEXT_HIDE_US);
+}
+
 static void fisker_rx_hook(const CANPacket_t *msg) {
+  fisker_close_windows();
   if (msg->bus == 0U) {
     // EPS_0x1C2: measured steering wheel angle (BE 16-bit @ start 23 -> bytes 2,3).
     if (msg->addr == 0x1C2U) {
@@ -741,6 +801,7 @@ static bool fisker_tx_hook(const CANPacket_t *msg) {
     .inactive_accel = FISKER_ACCEL_INACTIVE,
   };
 
+  fisker_close_windows();
   bool tx = true;
 
   // Steering angle command (0x1D0). 0x1D0 carries no explicit enable bit, so the
@@ -791,9 +852,11 @@ static bool fisker_tx_hook(const CANPacket_t *msg) {
     bool angle_ok = !steer_angle_cmd_checks(desired_angle, safety.controls_allowed || safety.controls_allowed_lateral, FISKER_STEERING_LIMITS);
     const FiskerCandidate *c = fisker_cand_store(fisker_cand_pool, msg, angle_ok);
     safety.fisker.cand_last_rx = c->rx_ts;
+    safety.fisker.cand_armed = true;
     // Candidates keep the lateral relay fresh too (they mean "we're steering"), so OEM's
     // 0x1C0 stays blocked bus 2 -> bus 0 while we inject our own 0x1C0.
     safety.fisker.lat_tx_last = c->rx_ts;
+    safety.fisker.lat_tx_active = true;
     tx = false;  // panda-internal: never transmit onto the radar link
   }
 
@@ -804,6 +867,7 @@ static bool fisker_tx_hook(const CANPacket_t *msg) {
     bool accel_ok = fisker_accel_valid(msg->data) && (fisker_get_accel(msg->data) >= FISKER_STOP_ACCEL_FLOOR);
     const FiskerCandidate *c = fisker_cand_store(fisker_accel_cand_pool, msg, accel_ok);
     safety.fisker.accel_cand_last_rx = c->rx_ts;
+    safety.fisker.accel_cand_armed = true;
     tx = false;
   }
 
@@ -811,6 +875,7 @@ static bool fisker_tx_hook(const CANPacket_t *msg) {
   // whether the ICC's own 0x52A should still be blocked bus 0 -> bus 2.
   if ((msg->addr == 0x52AU) && (msg->bus == 2U)) {
     safety.fisker.icc_settings_tx_last = safety_ts;
+    safety.fisker.icc_settings_active = true;
     safety.fisker.icc_lka_setting_sent = msg->data[2] & 0x03U;  // ICC_LKASetting 17|2
   }
   // ICC_0x35B settings relay (bus 2): record the TX timestamp so the fwd_hook knows
@@ -824,6 +889,7 @@ static bool fisker_tx_hook(const CANPacket_t *msg) {
   // now handled by the candidate pool above, not a direct bus-0 TX.)
   if ((msg->addr == 0x1C0U) && (msg->bus == 0U)) {
     safety.fisker.lat_tx_last = safety_ts;
+    safety.fisker.lat_tx_active = true;
   }
 
   return tx;
@@ -833,6 +899,7 @@ static bool fisker_tx_hook(const CANPacket_t *msg) {
 // the EPS on bus 0. See the candidate-pool comment above. Returns false to DROP the
 // forward (benign one-frame gap) when armed but no fresh matching candidate exists.
 static bool fisker_fwd_modify(CANPacket_t *to_send) {
+  fisker_close_windows();
   bool emit = true;
   // VCU_0x214 (bus 0 -> ADAS) is read here rather than as an rx check, so the dash filter
   // adds no liveness requirement on it. VCU_GearSig 27|4: 4=D 6=E 7=S.
@@ -981,13 +1048,11 @@ static safety_config fisker_init(uint16_t param) {
   safety.fisker.set_stepped = false;
   // No candidates carry over from a previous safety mode init.
   safety.fisker.cand_last_rx = 0U;
+  safety.fisker.cand_armed = false;
   safety.fisker.accel_cand_last_rx = 0U;
-  for (uint32_t w = 0U; w < 64U; w++) {
-    for (uint32_t i = 0U; i < FISKER_CAND_SLOTS; i++) {
-      fisker_cand_pool[w][i].used = false;
-      fisker_accel_cand_pool[w][i].used = false;
-    }
-  }
+  safety.fisker.accel_cand_armed = false;
+  fisker_cand_clear(fisker_cand_pool);
+  fisker_cand_clear(fisker_accel_cand_pool);
   safety.fisker.accel_last_fwd = FISKER_ACCEL_MAX;   // until the Hydra's first frame, nothing can pass the step check
   safety.fisker.accel_last_sub = FISKER_ACCEL_MAX;
   safety.fisker.accel_last_sub_ts = 0U;
@@ -998,6 +1063,7 @@ static safety_config fisker_init(uint16_t param) {
   // the OEM's first bus-0 frame can't race openpilot's spoof — openpilot is already
   // pushing 0x52A spoofs by the time safety mode starts.
   safety.fisker.icc_settings_tx_last = safety_ts;
+  safety.fisker.icc_settings_active = true;
   // Optional ICC_0x35B relay stays idle at init — the OEM's own 0x35B flows until
   // openpilot actually starts sending its overridden copy.
   safety.fisker.icc_0x35b_tx_last = 0U;
@@ -1005,6 +1071,7 @@ static safety_config fisker_init(uint16_t param) {
   // Lateral relay stays idle at init — carcontroller only starts TXing lateral
   // when MADS engages, and we want OEM 0x1D0/0x1C0 to flow through until then.
   safety.fisker.lat_tx_last = 0U;
+  safety.fisker.lat_tx_active = false;
 
   safety_config ret;
   if (safety_setup.fisker.vcu_basic_cruise) {
@@ -1044,6 +1111,7 @@ static bool fisker_fwd_hook(int bus_num, int addr) {
   // the steering command — block the OEM's 0x1D0 (bus 2 -> vehicle) while openpilot is
   // actively steering; openpilot injects its own on bus 0. When disengaged the OEM's
   // 0x1D0 is forwarded so the EPS keeps receiving a steering frame.
+  fisker_close_windows();
   bool block_msg = false;
   if (bus_num == 2) {
     // Steering angle (0x1D0) + lateral activation (0x1C0): time-based relay. OEM's

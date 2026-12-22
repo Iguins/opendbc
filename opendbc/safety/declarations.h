@@ -296,6 +296,13 @@ typedef struct {
   int accel_last_sub;   // raw accel of the last candidate to the VCU
   bool accel_sub_seen;
   bool icc_0x35b_tx_seen;
+  // windows opened by an event, latched shut once run out (fisker_close_windows)
+  bool icc_settings_active;
+  bool lat_tx_active;
+  bool cand_armed;
+  bool accel_cand_armed;
+  bool acc_fail_long;
+  bool bsd_fail_long;
   bool gear_forward;
   bool acc_failing;
   bool acc_fault_hideable;

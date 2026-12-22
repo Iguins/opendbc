@@ -123,6 +123,28 @@ class TestFiskerDashFilter(unittest.TestCase):
     self._acc(2)
     self.assertEqual(self._warn(text=ACC_TEXT, telltale=1), (ACC_TEXT, 1, 0))
 
+  def test_timer_wrap_keeps_persistent_failure_shown(self):
+    self._gear(GEAR_D)
+    self._acc(10)
+    start = self.t
+    for _ in range(11):
+      self._advance(100_000)
+      self._acc(10)
+    self.assertEqual(self._warn(text=ACC_TEXT, telltale=1), (ACC_TEXT, 1, 0))
+    # still failing 2^32 us (71.6 min) on, with the 32-bit timer back just past the failure's start
+    self.safety.set_timer((start + 2**32 + 100_000) % 2**32)
+    self._acc(10)
+    self.assertEqual(self._warn(text=ACC_TEXT, telltale=1), (ACC_TEXT, 1, 0))
+
+  def test_timer_wrap_does_not_reopen_hide_window(self):
+    self._gear(GEAR_D)
+    self._cancel()
+    blip = self.t - 40_000
+    self._advance(11_000_000)
+    self.assertEqual(self._warn(text=ACC_TEXT, telltale=1, chime=FAULT_CHIME), (ACC_TEXT, 1, FAULT_CHIME))
+    self.safety.set_timer((blip + 2**32 + 1000) % 2**32)
+    self.assertEqual(self._warn(text=ACC_TEXT, telltale=1, chime=FAULT_CHIME), (ACC_TEXT, 1, FAULT_CHIME))
+
   def test_out_of_forward_gear_hidden(self):
     for gear in (GEAR_R, GEAR_P, GEAR_N):
       with self.subTest(gear=gear):
