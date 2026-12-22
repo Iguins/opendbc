@@ -27,39 +27,19 @@ def get_radar_can_parser(CP):
 class RadarInterface(RadarInterfaceBase):
   def __init__(self, CP, CP_SP):
     super().__init__(CP, CP_SP)
-    self.updated_messages = set()
     self.trigger_msg = RADAR_START_ADDR + RADAR_MSG_COUNT - 1
-
-    self.radar_off_can = CP.radarUnavailable
-    self.rcp = get_radar_can_parser(CP)
+    # without the radar's link (radarUnavailable) there is no parser and the base class sends empty radar data
+    self.rcp = None if CP.radarUnavailable else get_radar_can_parser(CP)
 
     self.last_meas: tuple[int, int, int] | None = None
     self.ids: dict[int, tuple[int, int]] = {}   # radar track ID -> (our trackId, last Age)
 
-  def update(self, can_strings):
-    if self.radar_off_can or (self.rcp is None):
-      return super().update(None)
-
-    vls = self.rcp.update(can_strings)
-    self.updated_messages.update(vls)
-
-    if self.trigger_msg not in self.updated_messages:
-      return None
-
-    rr = self._update(self.updated_messages)
-    self.updated_messages.clear()
-
-    return rr
-
-  def _update(self, updated_messages):
+  def _update(self, rcp, updated_messages):
     ret = structs.RadarData()
-    if self.rcp is None:
-      return ret
-
-    if not self.rcp.can_valid:
+    if not rcp.can_valid:
       ret.errors.canError = True
 
-    hdr = self.rcp.vl["MRR_Header"]
+    hdr = rcp.vl["MRR_Header"]
     # the radar now and then sends a cycle again (same MeasTime and counter): a cycle measured once is handled once
     meas = (int(hdr["MRR_MeasTime_Sec"]), int(hdr["MRR_MeasTime_NSec"]), int(hdr["MRR_CycleCounter"]))
     if meas == self.last_meas:
@@ -68,7 +48,7 @@ class RadarInterface(RadarInterfaceBase):
 
     seen = set()
     for n in range(RADAR_MSG_COUNT):
-      msg = self.rcp.vl[f"MRR_Obj{n:02d}"]
+      msg = rcp.vl[f"MRR_Obj{n:02d}"]
       p = f"MRR_Obj{n:02d}_"
 
       rid = int(msg[p + "ID"])
