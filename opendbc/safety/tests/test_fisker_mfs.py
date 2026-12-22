@@ -126,6 +126,13 @@ class TestFiskerMfs(unittest.TestCase):
     # and the next tap still works
     self.assertEqual(self._south_seq([1, 1, 0, 0, 0]), [0, 0, 1, 1, 0])
 
+  def test_south_short_press_kept_from_adas_with_autospeed(self):
+    # with Autospeed a short press is sunnypilot's following distance (carstate), not the car's ACC gap
+    self.safety.set_safety_hooks(CarParams.SafetyModel.fisker, 4)
+    self.safety.init_tests()
+    self.assertEqual(self._south_seq([0, 1, 1, 0, 0, 0]), [0] * 6)
+    self.assertEqual(self._south_seq([1] * 28 + [2] * 13 + [0] * 5), [0] * 46)
+
   def test_south_replay_capped(self):
     out = self._south_seq([1] * 25 + [0] * 15)
     self.assertEqual(sum(out), 10)

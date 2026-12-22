@@ -283,6 +283,7 @@ typedef struct {
   uint32_t cand_last_rx;
   uint32_t accel_cand_last_rx;
   uint32_t accel_last_sub_ts;
+  uint32_t emergency_last;   // last Hydra 0x118 with an AEB, pre-fill, brake-jerk or HBA request
   uint32_t icc_settings_tx_last;
   uint32_t icc_0x35b_tx_last;
   uint32_t lat_tx_last;
@@ -303,6 +304,7 @@ typedef struct {
   bool accel_cand_armed;
   bool acc_fail_long;
   bool bsd_fail_long;
+  bool emergency_active;
   bool gear_forward;
   bool acc_failing;
   bool acc_fault_hideable;
@@ -331,9 +333,8 @@ typedef struct {
 } FiskerState;
 
 typedef struct {
-  bool longitudinal;
   bool vcu_basic_cruise;
-  bool stop_assist;
+  bool autospeed;
   uint8_t meta_unit_mode;
   uint8_t meta_side;
   uint16_t meta_country;
