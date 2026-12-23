@@ -347,7 +347,11 @@ static void fisker_autospeed_modify(CANPacket_t *to_send) {
 // fisker_fwd_modify clears just those values on their way to the cluster while the episode
 // is "hideable": ACC failed for under FISKER_ACC_FAIL_TRANSIENT_US, or the car is out of a
 // forward gear. A failure that persists in D, a critical fault (SysFltWarnReq=2) and every
-// other ADAS warning still reach the cluster unchanged.
+// other ADAS warning still reach the cluster unchanged. So does a failure ACC goes into straight
+// from engaged (Active, Override, the standstill holds): that is ACC switching itself off, not
+// the blip a switch-off passes through after Deactivation (7/8). Route 000000fa (Dec 22) went
+// 3 -> 10 -> 7 -> 2 in a curve and its "ACC fault" text and chime were hidden, so nothing told
+// the driver.
 #define FISKER_ACC_FAIL_TRANSIENT_US  1000000U   // ACC failure longer than this in D is real
 #define FISKER_ACC_TELLTALE_HIDE_US   1000000U   // telltale trails the failure by ~50 ms
 #define FISKER_ACC_TEXT_HIDE_US      10000000U   // "ACC fault" text can follow up to ~6.3 s later
@@ -355,7 +359,7 @@ static void fisker_autospeed_modify(CANPacket_t *to_send) {
 #define FISKER_ADAS_FAULT_CHIME       3U         // ADAS_ChimeReq Fault_chime
 #define FISKER_0x317_DATA_ID          205U       // E2E DataID of ADAS_0x317
 
-static void fisker_update_acc_fault_filter(void) {
+static void fisker_update_acc_fault_filter(bool from_engaged) {
   uint32_t now = safety_ts;
   bool failing = (safety.fisker.adas_cc_state == 9) || (safety.fisker.adas_cc_state == 10);
   // Like carstate's debounce, the failure clock restarts outside a forward gear so the tail
@@ -365,8 +369,9 @@ static void fisker_update_acc_fault_filter(void) {
     safety.fisker.acc_fail_long = false;
   }
   safety.fisker.acc_failing = failing;
-  // latched, so the timer's wrap can't make a long failure look transient again
-  if (failing && (safety_get_ts_elapsed(now, safety.fisker.acc_fail_start) >= FISKER_ACC_FAIL_TRANSIENT_US)) {
+  // latched, so the timer's wrap can't make a long failure look transient again; a failure straight
+  // from engaged is ACC switching itself off, real from the start
+  if (failing && (from_engaged || (safety_get_ts_elapsed(now, safety.fisker.acc_fail_start) >= FISKER_ACC_FAIL_TRANSIENT_US))) {
     safety.fisker.acc_fail_long = true;
   }
   bool transient = failing && !safety.fisker.acc_fail_long;
@@ -808,9 +813,10 @@ static void fisker_rx_hook(const CANPacket_t *msg) {
   // must not disengage MADS while steering_mode_on_brake=Remain Active).
   if (msg->bus == 2U) {
     if (msg->addr == 0x313U) {
+      bool was_engaged = fisker_cc_engaged(safety.fisker.adas_cc_state, true);
       safety.fisker.adas_cc_state = msg->data[4] & 0x0FU;
       fisker_update_cruise();
-      fisker_update_acc_fault_filter();
+      fisker_update_acc_fault_filter(was_engaged);
     }
   }
 }
@@ -932,7 +938,7 @@ static bool fisker_fwd_modify(CANPacket_t *to_send) {
   if ((to_send->addr == 0x214U) && (to_send->bus == 0U)) {
     uint8_t gear = to_send->data[3] & 0x0FU;
     safety.fisker.gear_forward = (gear == 4U) || (gear == 6U) || (gear == 7U);
-    fisker_update_acc_fault_filter();
+    fisker_update_acc_fault_filter(false);
   }
   if ((to_send->addr == 0x317U) && (to_send->bus == 2U)) {
     fisker_filter_dash_warnings(to_send);

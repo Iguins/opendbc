@@ -110,9 +110,31 @@ class TestFiskerDashFilter(unittest.TestCase):
     # the disengagement chime isn't a fault chime
     self.assertEqual(self._warn(text=ACC_TEXT, chime=DISENGAGE_CHIME), (0, 0, DISENGAGE_CHIME))
 
+  def test_acc_switching_itself_off_shows(self):
+    # route 000000fa (Dec 22): 3 -> 10 -> 7 -> 2 in a curve, no pedal or button. The car's own warning shows.
+    for engaged in (3, 4, 5, 6, 11):
+      with self.subTest(engaged=engaged):
+        self.setUp()
+        self._gear(GEAR_D)
+        self._acc(engaged)
+        self._advance(20_000)
+        self._acc(10)
+        self._advance(100_000)
+        self.assertEqual(self._warn(text=ACC_TEXT, telltale=1, chime=FAULT_CHIME), (ACC_TEXT, 1, FAULT_CHIME))
+        self._acc(7)
+        self._acc(2)
+        self._advance(400_000)
+        self.assertEqual(self._warn(text=ACC_TEXT, chime=FAULT_CHIME), (ACC_TEXT, 0, FAULT_CHIME))
+        # the next cancel's blip is hidden again
+        self._advance(2_000_000)
+        self._cancel()
+        self._advance(20_000)
+        self.assertEqual(self._warn(text=ACC_TEXT, telltale=1, chime=FAULT_CHIME), (0, 0, 0))
+
   def test_persistent_failure_in_drive_shows(self):
     self._gear(GEAR_D)
     self._acc(3)
+    self._acc(8)
     self._acc(10)
     self.assertEqual(self._warn(text=ACC_TEXT, telltale=1), (0, 0, 0))
     for _ in range(11):

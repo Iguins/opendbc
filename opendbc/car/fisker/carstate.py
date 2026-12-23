@@ -97,6 +97,13 @@ ACC_FAULT_DEBOUNCE_FRAMES = 50
 ACC_STARTUP_GRACE_FRAMES = 6000  # 60 s
 ACC_READY_STATES = (2, 3, 4, 5, 6, 7, 8, 11)  # Standby and every state past it
 
+# The ACC switching itself off: straight from engaged (Active, Override, the standstill holds) to a Failure state.
+# A switch-off by the driver first goes through Deactivation (7 brake, 8 other) and blips through 10 from there;
+# route 000000fa (Dec 22) went 3 -> 10 -> 7 -> 2 in a curve with no pedal or button, and the car's own "ACC fault"
+# warning was the only sign of it. Held this long so selfdrived can't miss it (sunnypilot's accDroppedOut alert).
+ACC_ENGAGED_STATES = (3, 4, 5, 6, 11)
+ACC_DROPOUT_FRAMES = 50
+
 
 # Every signal in ICC_0x52A. Enumerated once here so carstate snapshots the whole frame
 # and the carcontroller can round-trip it into the spoofed packet with only
@@ -301,6 +308,7 @@ class CarState(CarStateBase):
     self._acc_failure_frames = 0      # consecutive updates with ACC in a Failure state (9/10)
     self._acc_ready_seen = False      # ACC has reached Standby (or beyond) since openpilot started
     self._acc_startup_frames = 0      # updates in a forward gear with ACC failing before it was ever ready
+    self._acc_dropout_frames = 0      # updates left to report ACC switching itself off (ACC_DROPOUT_FRAMES)
     self.updates = 0                  # carState updates since start (100 Hz), for the takeover hold
     self.adas_acc_func_typ = 0        # ADAS_ACCFuncTyp: the function type of our 0x52A copy once the ADAS has taken it
     self.tsr_speed_limit = 0.0        # the camera's speed-limit sign (ADAS_TSRSpeedLimit), m/s, 0 when none
@@ -552,6 +560,10 @@ class CarState(CarStateBase):
     adas313 = cp_cam.vl["ADAS_0x313"]
     adas31c = cp_cam.vl["ADAS_0x31C"]
     cc_state = int(adas313["ADAS_Sts_ACC_ICC"])
+    if self._prev_cc_state in ACC_ENGAGED_STATES and cc_state in (9, 10):
+      self._acc_dropout_frames = ACC_DROPOUT_FRAMES
+    acc_dropped_out = self._acc_dropout_frames > 0
+    self._acc_dropout_frames = max(self._acc_dropout_frames - 1, 0)
     self.adas_acc_func_typ = int(adas31c["ADAS_ACCFuncTyp"])
     cc_disp = adas31c["ADAS_AccTrgSpdDisp"]
     cc_speed = 0.0 if cc_disp >= 255 else cc_disp * icc_to_ms
@@ -750,6 +762,7 @@ class CarState(CarStateBase):
     ret_sp.steeringYielded = self.steering_yielded
     ret_sp.autospeed = self.autospeed_state
     ret_sp.autospeedEnabled = self.autospeed
+    ret_sp.accDroppedOut = acc_dropped_out
 
     # ---- SecOC sync (GW_Syn_All 0x20) ----
     # Trip counter = 2 bytes BE, Reset counter = 3 bytes BE, MAC = 3 bytes.
