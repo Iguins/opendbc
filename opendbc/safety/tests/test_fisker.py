@@ -72,6 +72,7 @@ class TestFiskerIccSettings(unittest.TestCase):
     self.safety.set_timer(1_000_000)
     self.assertTrue(self._tx(2))
     self.safety.set_timer(1_000_000 + TIMEOUT_US)
+    self.safety.safety_rx_hook(common.make_msg(0, 0x115, dat=bytes(8)))   # wheel speeds: shut run-out windows
     self.assertEqual(self._fwd(0), 2)
     self.safety.set_timer((1_000_000 + 2**32 + 1000) % 2**32)
     self.assertEqual(self._fwd(0), 2)
@@ -426,6 +427,7 @@ class TestFiskerHooks(unittest.TestCase):
     self.safety.set_timer(1_000_000)
     self.assertTrue(self._tx(0x1C0, bytearray(8)))
     self.safety.set_timer(1_000_000 + self.LAT_RELAY_TIMEOUT_US)
+    self._rx(0x115, bytearray(8))   # wheel speeds: shut run-out windows
     self.assertEqual(self.safety.safety_fwd_hook(2, 0x1C0), 0)
     # 2^32 us (71.6 min) on, the 32-bit timer is back just past our last 0x1C0
     self.safety.set_timer((1_000_000 + 2**32 + 1000) % 2**32)

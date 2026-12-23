@@ -141,6 +141,7 @@ class TestFiskerDashFilter(unittest.TestCase):
     self._cancel()
     blip = self.t - 40_000
     self._advance(11_000_000)
+    self.safety.safety_rx_hook(libsafety_py.make_CANPacket(0x115, 0, bytes(8)))   # wheel speeds: shut run-out windows
     self.assertEqual(self._warn(text=ACC_TEXT, telltale=1, chime=FAULT_CHIME), (ACC_TEXT, 1, FAULT_CHIME))
     self.safety.set_timer((blip + 2**32 + 1000) % 2**32)
     self.assertEqual(self._warn(text=ACC_TEXT, telltale=1, chime=FAULT_CHIME), (ACC_TEXT, 1, FAULT_CHIME))

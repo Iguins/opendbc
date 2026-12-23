@@ -305,6 +305,7 @@ typedef struct {
   bool acc_fail_long;
   bool bsd_fail_long;
   bool emergency_active;
+  uint8_t sweep_row;   // the wire counter whose stale candidates fisker_close_windows empties next
   bool gear_forward;
   bool acc_failing;
   bool acc_fault_hideable;

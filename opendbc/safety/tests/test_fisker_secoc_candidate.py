@@ -136,9 +136,14 @@ class TestFiskerSecOCCandidate(unittest.TestCase):
     self.assertTrue(emit)
     self.assertEqual(pkt.data[5], 0xAA, "disarmed must forward OEM's own 0x1D0 unchanged (seamless disengage)")
 
+  def _wheel_speeds(self):
+    # 0x115 (100 Hz) is when the safety mode shuts run-out windows and sweeps stale candidates
+    self.safety.safety_rx_hook(libsafety_py.make_CANPacket(0x115, 0, bytes(8)))
+
   def test_timer_wrap_does_not_revive_candidates(self):
     self._cand(12, tag=12)
     self.safety.set_timer(1_000_000 + 4 * ARM_US)
+    self._wheel_speeds()
     emit, pkt = self._oem(12, tag=0xAA)
     self.assertEqual((emit, pkt.data[5]), (True, 0xAA))
     # 2^32 us (71.6 min) on, the 32-bit timer is back just past the candidate
@@ -156,6 +161,7 @@ class TestFiskerSecOCCandidate(unittest.TestCase):
     for i, t in enumerate(range(t0 + 50_000, t0 + 2**32, 50_000)):
       self.safety.set_timer(t % 2**32)
       self.safety.safety_tx_hook(libsafety_py.make_CANPacket(0x5D0, 1, bytes(frames[i % 64])))
+      self._wheel_speeds()
     self.safety.set_timer((t0 + 2**32 + 1000) % 2**32)
     emit, _ = self._oem(1, rflag=2, alive=5, tag=0xAA)
     self.assertFalse(emit, "the variant from 71.6 min ago must not look fresh again")
